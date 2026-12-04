@@ -1,0 +1,49 @@
+{
+  "version": 1.1,
+  "atDirectives": [
+    {
+      "name": "@theme",
+      "description": "Defines design tokens and theme variables in Tailwind CSS v4."
+    },
+    {
+      "name": "@custom-variant",
+      "description": "Registers a custom variant selector or media query in Tailwind CSS v4."
+    },
+    {
+      "name": "@utility",
+      "description": "Defines a custom utility class in Tailwind CSS v4."
+    },
+    {
+      "name": "@variant",
+      "description": "Applies an existing Tailwind variant inside custom CSS in Tailwind CSS v4."
+    },
+    {
+      "name": "@source",
+      "description": "Specifies additional template source paths for Tailwind CSS v4 scanning."
+    },
+    {
+      "name": "@reference",
+      "description": "Imports theme and utility definitions without emitting CSS in Tailwind CSS v4."
+    },
+    {
+      "name": "@plugin",
+      "description": "Loads a JavaScript plugin in Tailwind CSS v4."
+    },
+    {
+      "name": "@config",
+      "description": "Loads a legacy Tailwind config file in Tailwind CSS v4."
+    },
+    {
+      "name": "@apply",
+      "description": "Inlines existing Tailwind utility classes inside a CSS rule."
+    },
+    {
+      "name": "@slot",
+      "description": "Marks the target rule placeholder inside a @custom-variant block."
+    },
+    {
+      "name": "@tailwind",
+      "description": "Legacy Tailwind CSS directive."
+    }
+  ]
+}

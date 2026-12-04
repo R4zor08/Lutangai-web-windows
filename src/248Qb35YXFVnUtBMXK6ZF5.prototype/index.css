@@ -1,0 +1,90 @@
+/* @import url() FONT IMPORTS MUST ALWAYS BE AT THE VERY TOP OF THIS FILE, ABOVE THE TAILWIND IMPORT — DO NOT DELETE THIS COMMENT */
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,800;1,900&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
+
+/* CRITICAL: THE FOLLOWING TAILWIND IMPORT MUST NEVER BE DELETED — DO NOT DELETE THIS COMMENT */
+@import 'tailwindcss';
+/* END TAILWIND IMPORTS — ALL OTHER CSS MUST GO BELOW THIS LINE */
+
+/* a phone held sideways: wide but short. Screens tighten up so they fit without scrolling */
+@custom-variant short (@media (orientation: landscape) and (max-height: 540px));
+/* a phone or tablet held upright: LUTANGAI is landscape-only there, so it asks to be turned.
+   Touch screens up to iPad Pro size count; a narrow desktop window only when it is phone-narrow */
+@custom-variant upright {
+  @media (orientation: portrait) and (max-width: 600px), (orientation: portrait) and (pointer: coarse) and (max-width: 1400px) {
+    @slot;
+  }
+}
+
+@theme {
+  --color-bg: #171c24;
+  --color-bg2: #252c36;
+  --color-surface: #343d49;
+  /* hover on a surface */
+  --color-surface-hi: #3f4957;
+  --color-plat: #687586;
+  --color-plat-hi: #b8c4d1;
+  --color-accent: #ffc928;
+  /* hover on gold */
+  --color-accent-hi: #ffd655;
+  /* respawn shield: the one cool colour, kept to that state */
+  --color-shield: #5fe1ff;
+  --color-ink: #11151b;
+  --color-text: #ffffff;
+  --color-muted: #a9b3c1;
+  --color-success: #65c94d;
+  --color-danger: #e84b4b;
+
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  height: 100%;
+  margin: 0;
+  overscroll-behavior: none;
+}
+
+.clip-angle {
+  clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%);
+}
+.clip-angle-sm {
+  clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+}
+.clip-bevel {
+  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+}
+.hazard {
+  background: repeating-linear-gradient(-45deg, #ffc928 0 8px, #11151b 8px 16px);
+}
+.checker {
+  background-color: #fff;
+  background-image: linear-gradient(45deg, #11151b 25%, transparent 25%, transparent 75%, #11151b 75%),
+    linear-gradient(45deg, #11151b 25%, transparent 25%, transparent 75%, #11151b 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 6px 6px;
+}
+.pixelated {
+  image-rendering: pixelated;
+}
+.no-touch {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+@keyframes outline-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+.animate-outline {
+  animation: outline-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-outline { animation: none; opacity: 0.8; }
+}
