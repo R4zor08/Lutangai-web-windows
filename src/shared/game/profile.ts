@@ -23,12 +23,27 @@ export type Ghost = {
   track?: TrackLevel
 }
 
+/** Lightweight leaderboard row — survives even when ghost samples fail to persist. */
+export type PersonalBest = {
+  time: number
+  charId: string
+  nickname: string
+  recordedAt: string
+  position: number
+  mode: RaceConfig['mode']
+  mapId: string
+  length: RaceLength
+  track: TrackLevel
+}
+
 export type Profile = {
   charId: string
   nickname: string
   last: { mode: RaceConfig['mode']; mapId: string; length: RaceLength } | null
   stats: { races: number; wins: number; bestEndless: number; switches: number; perfects: number; cupWins: number; insane: number; podiums: number }
   ghosts: Record<string, Ghost>
+  /** mapId:length:track → personal best for Leaderboards */
+  personalBests?: Record<string, PersonalBest>
   /** best time on today's daily track, keyed by date, and whether today's challenge is done */
   daily: { date: string; best: number | null; done?: boolean }
   /** the outfit each runner wears, by runner id */
@@ -47,6 +62,7 @@ const EMPTY: Profile = {
   last: null,
   stats: { races: 0, wins: 0, bestEndless: 0, switches: 0, perfects: 0, cupWins: 0, insane: 0, podiums: 0 },
   ghosts: {},
+  personalBests: {},
   daily: { date: '', best: null },
   outfits: {},
 }
@@ -58,7 +74,15 @@ export function loadProfile(): Profile {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null
     const p = raw ? (JSON.parse(raw) as Partial<Profile>) : {}
-    cache = { ...EMPTY, ...p, stats: { ...EMPTY.stats, ...(p.stats ?? {}) }, ghosts: p.ghosts ?? {}, daily: p.daily ?? EMPTY.daily, outfits: p.outfits ?? {} }
+    cache = {
+      ...EMPTY,
+      ...p,
+      stats: { ...EMPTY.stats, ...(p.stats ?? {}) },
+      ghosts: p.ghosts ?? {},
+      personalBests: p.personalBests ?? {},
+      daily: p.daily ?? EMPTY.daily,
+      outfits: p.outfits ?? {},
+    }
   } catch {
     cache = { ...EMPTY }
   }
@@ -70,7 +94,19 @@ export function saveProfile(patch: Partial<Profile>) {
   try {
     localStorage.setItem(KEY, JSON.stringify(cache))
   } catch {
-    // storage full or blocked: keep it for this session
+    // Quota: keep personal bests / stats, drop ghost sample payloads.
+    try {
+      const stripped: Profile = {
+        ...cache,
+        ghosts: Object.fromEntries(
+          Object.entries(cache.ghosts).map(([k, g]) => [k, { ...g, samples: [] as GhostSample[] }]),
+        ),
+      }
+      cache = stripped
+      localStorage.setItem(KEY, JSON.stringify(stripped))
+    } catch {
+      // storage blocked: keep in-memory for this session
+    }
   }
 }
 
@@ -79,18 +115,36 @@ export function ghostKey(mapId: string, length: RaceLength, track: TrackLevel = 
   return `${mapId}:${length}:${track}:${GEN_VERSION}`
 }
 
+export function bestKey(mapId: string, length: RaceLength, track: TrackLevel = 'normal') {
+  return `${mapId}:${length}:${track}`
+}
+
 export function getGhost(mapId: string, length: RaceLength, track: TrackLevel = 'normal'): Ghost | null {
   return loadProfile().ghosts[ghostKey(mapId, length, track)] ?? null
+}
+
+export function getPersonalBest(mapId: string, length: RaceLength, track: TrackLevel = 'normal'): PersonalBest | null {
+  return loadProfile().personalBests?.[bestKey(mapId, length, track)] ?? null
 }
 
 /** Keeps the ghost only if it beats the stored one. Returns true when it is a new best. */
 export function offerGhost(g: Ghost): boolean {
   const p = loadProfile()
-  const k = ghostKey(g.mapId, g.length, g.track)
+  const k = ghostKey(g.mapId, g.length, g.track ?? 'normal')
   const old = p.ghosts[k]
   if (old && old.seed === g.seed && old.time <= g.time) return false
   if (old && old.seed !== g.seed && old.time <= g.time) return false
   saveProfile({ ghosts: { ...p.ghosts, [k]: g } })
+  return true
+}
+
+/** Records a lightweight personal best for Leaderboards (no sample payload). */
+export function offerPersonalBest(pb: PersonalBest): boolean {
+  const p = loadProfile()
+  const k = bestKey(pb.mapId, pb.length, pb.track)
+  const old = p.personalBests?.[k]
+  if (old && old.time <= pb.time) return false
+  saveProfile({ personalBests: { ...(p.personalBests ?? {}), [k]: pb } })
   return true
 }
 
