@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 
 import { getCharacter, RACE_MAPS, TRACKS, type TrackLevel } from '../shared/game/data'
-import { getGhost, loadProfile, today } from '../shared/game/profile'
+import { getGhost, getPersonalBest, loadProfile, today } from '../shared/game/profile'
 import type { RaceLength } from '../shared/game/race'
 import { sfx } from '../shared/game/audio'
 import { MapThumb } from '../shared/ui/MapThumb'
@@ -150,8 +150,12 @@ function readBoard(source: string, track: TrackLevel, length: RaceLength) {
     let time: number | null = null
     let charId: string | null = null
     if (p) {
+      const pb = getPersonalBest(m.id, length, track)
       const g = getGhost(m.id, length, track)
-      if (g) {
+      if (pb) {
+        time = pb.time
+        charId = pb.charId
+      } else if (g) {
         time = g.time
         charId = g.charId
       }
