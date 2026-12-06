@@ -13,7 +13,7 @@ import Credits from '../fFXqUbfwE7tf8FECHS1sZ9.frame'
 
 import { setSoundEnabled } from '../shared/game/audio'
 import { cupOver, newCup, scoreCupRace, type Cup } from '../shared/game/cup'
-import { dailyChallenge, dailyMap, dailySeed, getGhost, loadProfile, markSeen, offerGhost, outfitFor, saveProfile, today, type Ghost } from '../shared/game/profile'
+import { dailyChallenge, dailyMap, dailySeed, getGhost, loadProfile, markSeen, offerGhost, offerPersonalBest, outfitFor, saveProfile, today, type Ghost } from '../shared/game/profile'
 import { wearOutfit } from '../shared/game/sprites'
 import { DEFAULT_CONFIG, type GameMode, type RaceConfig } from '../shared/game/race'
 import type { Quality, RaceSummary } from '../shared/game/RaceView'
@@ -279,8 +279,26 @@ function useScreens(props: Props): [string, React.ReactNode, string] {
       },
       daily: dailyState,
     })
+    // Lightweight PB for Leaderboards — solo / tournament / online finishes only.
+    if (
+      counts &&
+      me?.finished &&
+      (s.mode === 'solo' || s.mode === 'tournament' || s.mode === 'online')
+    ) {
+      offerPersonalBest({
+        time,
+        charId: me.charId,
+        nickname: p.nickname || 'Runner',
+        recordedAt: d,
+        position: me.position,
+        mode: s.mode,
+        mapId: s.mapId,
+        length: s.length,
+        track: s.track ?? 'normal',
+      })
+    }
     const saved =
-      !!s.samples && !!me?.finished && s.mode === 'solo' && !online
+      !!s.samples?.length && !!me?.finished && s.mode === 'solo' && !online
         ? offerGhost({ seed: s.seed, mapId: s.mapId, length: s.length, track: s.track, charId: me.charId, time, samples: s.samples })
         : false
     setNewGhost(saved)
