@@ -184,20 +184,22 @@ describe('Core Gameplay, Modes, Checkpoints, Classic Gravity & Rankings', () => 
     expect(race.time).toBeGreaterThan(0.4)
     expect(race.player.body.x).toBeGreaterThan(startX)
 
-    // Invincible death via direct hazard simulation triggers respawn up to LIVES=3, then eliminates on 4th death
+    // 3 lives: survive the first two wipeouts, KO on the third.
     expect(race.livesLeft(race.player)).toBe(LIVES)
-    for (let d = 1; d <= LIVES; d++) {
+    for (let d = 1; d < LIVES; d++) {
+      race.player.protect = 0
       race.player.body.y = KILL_BOTTOM + 20
       race.step()
       expect(race.player.deaths).toBe(d)
       expect(race.player.eliminated).toBe(false)
-      // Wait out 1.1s respawn timer
       for (let i = 0; i < 80 && race.player.body.dead; i++) race.step()
       expect(race.player.body.dead).toBe(false)
     }
-    expect(race.livesLeft(race.player)).toBe(0)
+    race.player.protect = 0
     race.player.body.y = KILL_BOTTOM + 20
     race.step()
+    expect(race.player.deaths).toBe(LIVES)
+    expect(race.livesLeft(race.player)).toBe(0)
     expect(race.player.eliminated).toBe(true)
   })
 
@@ -305,5 +307,122 @@ describe('Core Gameplay, Modes, Checkpoints, Classic Gravity & Rankings', () => 
       const rival = race.racers.find((r) => !r.isPlayer)
       expect(rival?.name).toBe('Bolt')
     }
+  })
+})
+
+describe('Finish lifecycle — individual finish ≠ race over', () => {
+  function forceFinish(race: Race, r: (typeof race.racers)[number]) {
+    const finish = race.level.finishX!
+    r.body.x = finish - 0.5
+    r.body.dead = false
+    r.eliminated = false
+    for (let i = 0; i < 12; i++) {
+      race.step()
+      if (r.finished) return
+    }
+  }
+
+  it('keeps racing after first finish until all done; standings record times', () => {
+    const { race } = makeRace({ mode: 'solo', mapId: 'first-run', length: 'short', aiCount: 1 }, 99)
+    const ai = race.racers[1]
+    const me = race.player
+    forceFinish(race, ai)
+    expect(ai.finished).toBe(true)
+    expect(race.over).toBe(false)
+    expect(race.running).toBe(true)
+
+    me.protect = 2
+    me.body.x = START_X + 80
+    me.body.y = FLOOR_Y - RUNNER_H
+    me.body.grounded = true
+    const x0 = me.body.x
+    for (let i = 0; i < 45; i++) race.step()
+    expect(me.body.x).toBeGreaterThan(x0)
+    expect(race.over).toBe(false)
+
+    forceFinish(race, me)
+    expect(race.over).toBe(true)
+    expect(race.finishOrder).toHaveLength(2)
+    const st = race.standings()
+    expect(st[0].finished).toBe(true)
+    expect(st[0].finishTime).not.toBeNull()
+    expect(st.find((s) => s.isPlayer)?.position).toBe(2)
+  })
+
+  it('player first: rivals keep moving past 4s; stall DNF only when progress freezes', () => {
+    const { race } = makeRace({ mode: 'solo', mapId: 'first-run', length: 'short', aiCount: 1 }, 88)
+    const ai = race.racers[1]
+    ai.body.x = START_X + 40
+    forceFinish(race, race.player)
+    expect(race.over).toBe(false)
+    const ax0 = ai.body.x
+    for (let i = 0; i < 60; i++) race.step()
+    expect(ai.body.x).toBeGreaterThan(ax0)
+    expect(race.over).toBe(false)
+
+    // Progressing past the old 4s cut must not DNF a moving rival.
+    ai.brain = null
+    ai.body.x = (race.level.finishX ?? 2000) - 1400
+    ai.bestX = ai.body.x
+    for (let i = 0; i < Math.ceil(5 / DT); i++) race.step()
+    // Either still racing or finished cleanly — never a premature DNF stall-end.
+    if (!ai.finished) {
+      expect(race.over).toBe(false)
+      expect(ai.eliminated).toBe(false)
+    } else {
+      expect(ai.eliminated).toBe(false)
+    }
+
+    if (!ai.finished) {
+      // Freeze bestX → stall detector closes.
+      const stallX = START_X + 12
+      for (let i = 0; i < Math.ceil(Race.POST_DONE_STALL_LIMIT / DT) + 10; i++) {
+        ai.body.x = stallX
+        ai.bestX = stallX
+        ai.body.y = FLOOR_Y - RUNNER_H
+        ai.body.grounded = true
+        ai.body.dead = false
+        race.step()
+        if (race.over) break
+      }
+      expect(race.over).toBe(true)
+      expect(ai.eliminated || ai.finished).toBe(true)
+    }
+    expect(race.standings().find((s) => s.isPlayer)?.position).toBe(1)
+  })
+
+  it('tournament + tutorial stay open after first finish', () => {
+    for (const mode of ['tournament', 'tutorial'] as const) {
+      const { race } = makeRace(
+        { mode, mapId: 'first-run', length: 'short', aiCount: mode === 'tutorial' ? 1 : 3 },
+        55,
+      )
+      const rival = race.racers.find((r) => !r.isPlayer)!
+      forceFinish(race, rival)
+      expect(race.over).toBe(false)
+      expect(race.running).toBe(true)
+    }
+  })
+
+  it('3-life KO then rival finish ends with accurate standings', () => {
+    const { race } = makeRace({ mode: 'solo', mapId: 'first-run', length: 'short', aiCount: 1 }, 66)
+    for (let d = 0; d < 3; d++) {
+      race.player.protect = 0
+      race.player.body.y = KILL_BOTTOM + 20
+      race.player.body.grounded = false
+      race.player.body.dead = false
+      race.player.eliminated = false
+      for (let i = 0; i < 120; i++) {
+        race.step()
+        if (race.player.eliminated) break
+      }
+    }
+    expect(race.player.eliminated).toBe(true)
+    expect(race.over).toBe(false)
+    forceFinish(race, race.racers[1])
+    expect(race.over).toBe(true)
+    const me = race.standings().find((s) => s.isPlayer)!
+    expect(me.eliminated).toBe(true)
+    expect(race.standings()[0].finished).toBe(true)
   })
 })

@@ -67,6 +67,13 @@ export const RACE_STYLES: Record<RaceStyle, { label: string; text: string }> = {
 }
 export const KNOCK_EVERY = 20
 export const LIVES = 3
+/** Competitive death → respawn delay (exactly half a second). */
+export const RESPAWN_DELAY = 0.5
+export const RESPAWN_DELAY_INSTANT = 0.35
+/** I-frames at official GO so countdown/start hazards cannot eat lives. */
+export const START_PROTECT = 1.5
+/** I-frames after a mid-race respawn. */
+export const RESPAWN_PROTECT = 1.6
 export type RaceLength = 'short' | 'standard' | 'long'
 
 export type RaceConfig = {
@@ -234,6 +241,13 @@ export class Race {
   eliminationOrder: Racer[] = []
   events: RaceEvent[] = []
   playerDoneAt: number | null = null
+  /** After local/human done: lead bestX among active racers (stuck detection). */
+  private postDoneLeadBestX: number | null = null
+  private postDoneStallSince: number | null = null
+  static readonly POST_DONE_MAX_WAIT = 45
+  static readonly POST_DONE_STALL_LIMIT = 6
+  /** Optional finish-lifecycle probe sink. */
+  debugFinishLog: ((message: string) => void) | null = null
   nextKnock = KNOCK_EVERY
   chaseX = START_X - 260
   /** true when this device is an online guest running prediction + reconciliation */
@@ -1008,6 +1022,8 @@ export class Race {
 
   private eliminate(r: Racer, knockout = false) {
     if (r.eliminated) return
+    // Rule-based KO (knockout timer / chase) must not fire before GO.
+    if (!this.running && knockout) return
     r.eliminated = true
     r.eliminatedAt = this.time
     r.body.dead = true
@@ -1016,6 +1032,14 @@ export class Race {
     this.emit({ type: knockout ? 'knockout' : 'eliminated', racer: r })
     if (knockout) this.emitNetEvent({ type: 'knockout', id: r.id })
     if (r.isPlayer) this.playerDoneAt = this.time
+  }
+
+  /** Grant start-line i-frames when the race officially begins. */
+  grantStartProtect() {
+    for (const r of this.racers) {
+      if (r.eliminated || r.finished) continue
+      if (r.protect < START_PROTECT) r.protect = START_PROTECT
+    }
   }
 
   private aiSprint(r: Racer) {
@@ -1082,6 +1106,7 @@ export class Race {
 
   livesLeft(r: Racer): number | null {
     if (!this.limitedLives) return null
+    if (r.eliminated) return 0
     return Math.max(0, LIVES - r.deaths)
   }
 
@@ -1121,44 +1146,43 @@ export class Race {
 
   private stepSingleRacer(r: Racer, t: number): void {
     if (r.eliminated) return
-    if (r.finished) {
-      const sp = Math.max(0, speedAt(this.level, r.body.x) * (1 - (t - (r.finishTime ?? t)) * 0.9))
-      if (sp > 0) stepBody(r.body, geoAt(this.level, r.body.x), t, sp, true)
+      if (r.finished) {
+        if (this.level.finishX !== null) r.body.x = this.level.finishX
       return
-    }
-    if (r.body.dead) {
-      r.respawnTimer -= DT
-      if (r.respawnTimer <= 0) this.respawn(r)
-      return
-    }
-    if (r.knock > 0) r.knock = Math.max(0, r.knock - DT)
-    if (r.brain && r.knock <= 0) {
-      const due = r.brain.pendingAt !== null && t >= r.brain.pendingAt
-      const close = due && this.arcade && this.closeCall(r)
-      if (updateBrain(r.brain, r.body, this.level, t, this.speedMult(r), this.thinkBudget)) {
-        r.switches++
-        r.flipAge = 0
-        this.emit({ type: 'switch', racer: r })
-        if (close) {
-          r.boost = PERFECT_BOOST
-          this.fill(r, FILL.perfect)
-          this.chain(r)
-        }
       }
-      if (this.arcade) this.aiSprint(r)
-      if (this.skillsOn && !this.tutorial) this.aiSkill(r)
-    }
-    if (this.skillsOn && !(this.tutorial && r.ai)) this.pickOrb(r)
-    if (r.protect > 0) r.protect -= DT
-    if (r.boost > 0) r.boost = Math.max(0, r.boost - DT)
-    if (r.sprint > 0) {
-      r.sprint = Math.max(0, r.sprint - DT)
-      if (r.sprint === 0) r.overdrive = false
-    }
-    if (r.stumble > 0) r.stumble = Math.max(0, r.stumble - DT)
+      if (r.body.dead) {
+        r.respawnTimer -= DT
+        if (r.respawnTimer <= 0) this.respawn(r)
+      return
+      }
+      if (r.knock > 0) r.knock = Math.max(0, r.knock - DT)
+      if (r.brain && r.knock <= 0) {
+        const due = r.brain.pendingAt !== null && t >= r.brain.pendingAt
+        const close = due && this.arcade && this.closeCall(r)
+        if (updateBrain(r.brain, r.body, this.level, t, this.speedMult(r), this.thinkBudget)) {
+          r.switches++
+          r.flipAge = 0
+        this.emit({ type: 'switch', racer: r })
+          if (close) {
+            r.boost = PERFECT_BOOST
+            this.fill(r, FILL.perfect)
+            this.chain(r)
+          }
+        }
+        if (this.arcade) this.aiSprint(r)
+        if (this.skillsOn && !this.tutorial) this.aiSkill(r)
+      }
+      if (this.skillsOn && !(this.tutorial && r.ai)) this.pickOrb(r)
+      if (r.protect > 0) r.protect -= DT
+      if (r.boost > 0) r.boost = Math.max(0, r.boost - DT)
+      if (r.sprint > 0) {
+        r.sprint = Math.max(0, r.sprint - DT)
+        if (r.sprint === 0) r.overdrive = false
+      }
+      if (r.stumble > 0) r.stumble = Math.max(0, r.stumble - DT)
 
     // slipstream
-    r.slip = false
+      r.slip = false
     if (this.arcade) {
       for (const o of this.racers) {
         if (o === r || o.eliminated || o.body.dead || o.body.g !== r.body.g) continue
@@ -1167,82 +1191,92 @@ export class Race {
           r.slip = true
           break
         }
+        }
       }
-    }
-    if (r.slip) this.fill(r, FILL.slip * DT)
+      if (r.slip) this.fill(r, FILL.slip * DT)
 
     // shoulder bump (authoritative / local offline only)
     if (!this.predMode && this.arcade && r.sprint > 0) {
-      for (const o of this.racers) {
-        if (o === r || o.remote || o.eliminated || o.finished || o.body.dead || o.body.g !== r.body.g) continue
-        if (o.sprint > 0 || o.stumble > 0 || o.protect > 0) continue
-        if (Math.abs(o.body.x - r.body.x) < RUNNER_W && Math.abs(o.body.y - r.body.y) < 12) {
-          o.stumble = STUMBLE_TIME
-          o.boost = 0
+        for (const o of this.racers) {
+          if (o === r || o.remote || o.eliminated || o.finished || o.body.dead || o.body.g !== r.body.g) continue
+          if (o.sprint > 0 || o.stumble > 0 || o.protect > 0) continue
+          if (Math.abs(o.body.x - r.body.x) < RUNNER_W && Math.abs(o.body.y - r.body.y) < 12) {
+            o.stumble = STUMBLE_TIME
+            o.boost = 0
           this.emit({ type: 'bump', racer: r, target: o })
           this.emitNetEvent({ type: 'bump', id: r.id, target: o.id })
+          }
         }
       }
-    }
 
     // boost pads
-    const ch = this.level.chunks[Math.floor(r.body.x / 640)]
-    if (this.arcade && ch && r.body.grounded) {
-      const feet = r.body.g === 1 ? r.body.y + RUNNER_H : r.body.y
-      for (const pad of ch.pads) {
-        if (pad.x !== r.padX && pad.g === r.body.g && Math.abs(feet - pad.y) < 1.5 && r.body.x + RUNNER_W > pad.x && r.body.x < pad.x + pad.w) {
-          r.padX = pad.x
-          r.boost = Math.max(r.boost, PAD_BOOST)
-          this.fill(r, FILL.pad)
+      const ch = this.level.chunks[Math.floor(r.body.x / 640)]
+      if (this.arcade && ch && r.body.grounded) {
+        const feet = r.body.g === 1 ? r.body.y + RUNNER_H : r.body.y
+        for (const pad of ch.pads) {
+          if (pad.x !== r.padX && pad.g === r.body.g && Math.abs(feet - pad.y) < 1.5 && r.body.x + RUNNER_W > pad.x && r.body.x < pad.x + pad.w) {
+            r.padX = pad.x
+            r.boost = Math.max(r.boost, PAD_BOOST)
+            this.fill(r, FILL.pad)
           this.emit({ type: 'pad', racer: r })
-        }
-      }
-    }
-
-    const invincible = this.config.mode === 'practice' && this.config.invincible
-    const wasDead = r.body.dead
-    const speed = speedAt(this.level, r.body.x) * this.speedMult(r)
-    stepBody(r.body, geoAt(this.level, r.body.x), t, speed, r.protect > 0 || invincible)
-    if (r.body.zoned) {
-      r.flipAge = 0
-      this.emit({ type: 'switch', racer: r })
-    }
-    if (r.body.landed && r.isPlayer) this.emit({ type: 'land', racer: r })
-    if (!r.body.dead && r.body.blockedTime > TRAP_TIME) {
-      r.body.dead = true
-      r.body.cause = 'trapped'
-    }
-    if (r.body.dead && !wasDead) this.onDeath(r)
-    if (r.body.x > r.bestX) r.bestX = r.body.x
-
-    // checkpoints
-    const cps = this.level.checkpoints
-    for (let i = cps.length - 1; i >= 0; i--) {
-      if (r.body.x >= cps[i]) {
-        if (cps[i] > r.lastCheckpoint) {
-          r.lastCheckpoint = cps[i]
-          if (r.brain && r.brain.stuck) {
-            r.brain.stuck = 0
-            r.brain.profile = r.brain.base
           }
-          if (i > 0 && r.deaths === r.cpDeaths) this.fill(r, FILL.clean)
-          r.cpDeaths = r.deaths
-          if (r.isPlayer && this.config.checkpoints && i > 0) this.emit({ type: 'checkpoint', racer: r })
         }
-        break
+      }
+
+      const invincible = this.config.mode === 'practice' && this.config.invincible
+      const isProtected = r.protect > 0 || invincible
+      const wasDead = r.body.dead
+      const speed = speedAt(this.level, r.body.x) * this.speedMult(r)
+      stepBody(r.body, geoAt(this.level, r.body.x), t, speed, isProtected)
+      if (r.body.zoned) {
+        r.flipAge = 0
+      this.emit({ type: 'switch', racer: r })
+      }
+    if (r.body.landed && r.isPlayer) this.emit({ type: 'land', racer: r })
+      if (!isProtected && !r.body.dead && r.body.blockedTime > TRAP_TIME) {
+        r.body.dead = true
+        r.body.cause = 'trapped'
+      }
+      if (r.body.dead && !wasDead) this.onDeath(r)
+      if (r.body.x > r.bestX) r.bestX = r.body.x
+
+      // checkpoints
+      const cps = this.level.checkpoints
+      for (let i = cps.length - 1; i >= 0; i--) {
+        if (r.body.x >= cps[i]) {
+          if (cps[i] > r.lastCheckpoint) {
+            r.lastCheckpoint = cps[i]
+            if (r.brain && r.brain.stuck) {
+              r.brain.stuck = 0
+              r.brain.profile = r.brain.base
+            }
+            if (i > 0 && r.deaths === r.cpDeaths) this.fill(r, FILL.clean)
+            r.cpDeaths = r.deaths
+          if (r.isPlayer && this.config.checkpoints && i > 0) this.emit({ type: 'checkpoint', racer: r })
+          }
+          break
+        }
+      }
+
+      // finish — once; pin at the line; race.over stays false until checkOver
+      if (this.level.finishX !== null && r.body.x >= this.level.finishX && !r.finished) {
+        r.finished = true
+        r.finishTime = t
+        r.body.x = this.level.finishX
+        r.boost = 0
+        r.sprint = 0
+        r.overdrive = false
+        if (!this.finishOrder.includes(r)) this.finishOrder.push(r)
+        if (r.brain) r.brain.state = 'Finished'
+        const pos = this.finishOrder.indexOf(r) + 1
+        this.emit({ type: 'finish', racer: r, position: pos })
+        if (r.isPlayer) this.playerDoneAt = t
+        this.debugFinishLog?.(
+          `FINISH id=${r.id} name=${r.name} pos=${pos} tick=${this.tick} t=${t.toFixed(3)} ` +
+            `active=${this.racers.filter((x) => !x.finished && !x.eliminated).length} over=${this.over} running=${this.running}`,
+        )
       }
     }
-
-    // finish
-    if (this.level.finishX !== null && r.body.x >= this.level.finishX && !r.finished) {
-      r.finished = true
-      r.finishTime = t
-      if (!this.finishOrder.includes(r)) this.finishOrder.push(r)
-      if (r.brain) r.brain.state = 'Finished'
-      this.emit({ type: 'finish', racer: r, position: this.finishOrder.indexOf(r) + 1 })
-      if (r.isPlayer) this.playerDoneAt = t
-    }
-  }
 
   step(): void {
     if (!this.running || this.over) return
@@ -1275,7 +1309,8 @@ export class Race {
         r.anim += DT
         r.flipAge++
       }
-      if (r.eliminated) continue
+      // Finished/eliminated: skip entirely (finish pin happens at the line).
+      if (r.eliminated || r.finished) continue
       if (r.remote) {
         if (r.protect > 0) r.protect -= DT
         if (r.knock > 0) r.knock = Math.max(0, r.knock - DT)
@@ -1296,21 +1331,21 @@ export class Race {
 
     // Authoritative knockout / chase rules run on host/offline only (guests receive chaseX/nextKnock/events via snapshots)
     if (!this.predMode) {
-      if (this.config.rules === 'knockout' && !this.level.endless && t >= this.nextKnock) {
-        this.nextKnock += KNOCK_EVERY
-        const active = this.ranking().filter((r) => !r.finished && !r.eliminated)
-        if (active.length > 1) this.eliminate(active[active.length - 1], true)
+    if (this.config.rules === 'knockout' && !this.level.endless && t >= this.nextKnock) {
+      this.nextKnock += KNOCK_EVERY
+      const active = this.ranking().filter((r) => !r.finished && !r.eliminated)
+      if (active.length > 1) this.eliminate(active[active.length - 1], true)
+    }
+    if (this.config.rules === 'chase' && t > 2) {
+      const stop = this.level.finishX ?? Infinity
+      this.chaseX = Math.min(stop, this.chaseX + speedAt(this.level, Math.max(START_X, this.chaseX)) * 0.96 * DT)
+      for (const r of this.racers) {
+        if (r.finished || r.eliminated || r.remote) continue
+        const at = r.body.dead ? r.lastCheckpoint : r.body.x
+        if (at + RUNNER_W < this.chaseX) this.eliminate(r, true)
       }
-      if (this.config.rules === 'chase' && t > 2) {
-        const stop = this.level.finishX ?? Infinity
-        this.chaseX = Math.min(stop, this.chaseX + speedAt(this.level, Math.max(START_X, this.chaseX)) * 0.96 * DT)
-        for (const r of this.racers) {
-          if (r.finished || r.eliminated || r.remote) continue
-          const at = r.body.dead ? r.lastCheckpoint : r.body.x
-          if (at + RUNNER_W < this.chaseX) this.eliminate(r, true)
-        }
-      }
-      this.checkOver()
+    }
+    this.checkOver()
     }
   }
 
@@ -1346,6 +1381,9 @@ export class Race {
   }
 
   private onDeath(r: Racer) {
+    // No life loss / KO during countdown, loading, or any non-running phase.
+    if (!this.running || this.over) return
+    if (r.eliminated || r.finished) return
     r.deaths++
     r.boost = 0
     r.sprint = 0
@@ -1357,20 +1395,23 @@ export class Race {
       this.eliminate(r, true)
       return
     }
-    if (this.limitedLives && r.deaths > LIVES) {
+    // Three lives: KO on the third death (lives 3→2→1→0). Never KO while lives remain.
+    if (this.limitedLives && LIVES - r.deaths <= 0) {
       this.eliminate(r, true)
       return
     }
     const instant = this.config.mode === 'practice' && this.config.invincible
-    r.respawnTimer = instant ? 0.35 : 1.1
+    r.respawnTimer = instant ? RESPAWN_DELAY_INSTANT : RESPAWN_DELAY
     if (r.brain) r.brain.state = 'Respawning'
   }
 
   private respawn(r: Racer) {
+    if (r.eliminated || r.finished) return
     const x = this.config.checkpoints ? r.lastCheckpoint : START_X
     r.body = makeBody(x, FLOOR_Y - RUNNER_H, 1)
-    r.protect = 1.2
+    r.protect = RESPAWN_PROTECT
     r.flipAge = 99
+    r.respawnTimer = 0
     if (r.brain) {
       r.brain.stuck = r.lastDeathCp === r.lastCheckpoint ? r.brain.stuck + 1 : 0
       r.lastDeathCp = r.lastCheckpoint
@@ -1391,20 +1432,80 @@ export class Race {
       else if (this.player.eliminated && alive.length <= 1) this.end()
       return
     }
+    if (active.length === 0) {
+      this.debugFinishLog?.(`COMPLETE all_done tick=${this.tick} t=${this.time.toFixed(3)} finishers=${this.finishOrder.length}`)
+      this.end()
+      return
+    }
+
+    const activeHumans = this.racers.some((r) => !r.ai && !r.finished && !r.eliminated)
+
+    // One racer finishing never ends the match. Anchor only after local/human done.
+    let doneAnchor: number | null = null
     if (this.config.online) {
-      const activeHumans = this.racers.some((r) => !r.ai && !r.finished && !r.eliminated)
-      if (!activeHumans) {
-        this.end()
+      if (activeHumans) {
+        this.resetPostDoneStall()
         return
       }
+      for (const r of this.racers) {
+        if (r.ai) continue
+        const t = r.finished ? (r.finishTime ?? this.time) : (r.eliminatedAt ?? this.time)
+        if (doneAnchor === null || t > doneAnchor) doneAnchor = t
+      }
+    } else {
+      doneAnchor = this.playerDoneAt
     }
-    if (active.length === 0) this.end()
-    else if (this.playerDoneAt !== null && this.time - this.playerDoneAt > (this.config.online ? 30 : 20)) this.end()
+
+    if (doneAnchor === null) {
+      this.resetPostDoneStall()
+      return
+    }
+
+    if (this.time - doneAnchor > Race.POST_DONE_MAX_WAIT) {
+      this.debugFinishLog?.(
+        `COMPLETE max_wait tick=${this.tick} t=${this.time.toFixed(3)} active=${active.length}`,
+      )
+      this.dnfRemaining(active)
+      this.end()
+      return
+    }
+
+    let leadBest = 0
+    for (const r of active) if (r.bestX > leadBest) leadBest = r.bestX
+    if (this.postDoneLeadBestX === null || leadBest > this.postDoneLeadBestX + 8) {
+      this.postDoneLeadBestX = leadBest
+      this.postDoneStallSince = this.time
+      return
+    }
+    if (this.postDoneStallSince !== null && this.time - this.postDoneStallSince > Race.POST_DONE_STALL_LIMIT) {
+      this.debugFinishLog?.(
+        `COMPLETE stall tick=${this.tick} t=${this.time.toFixed(3)} active=${active.length} leadBest=${leadBest.toFixed(1)}`,
+      )
+      this.dnfRemaining(active)
+      this.end()
+    }
+  }
+
+  private resetPostDoneStall() {
+    this.postDoneLeadBestX = null
+    this.postDoneStallSince = null
+  }
+
+  /** Mark unfinished active racers eliminated so Final Standings always close. */
+  private dnfRemaining(active: Racer[]) {
+    for (const r of active) {
+      if (r.finished || r.eliminated) continue
+      this.eliminate(r, false)
+    }
   }
 
   end() {
+    if (this.over) return
     this.over = true
     this.running = false
+    this.debugFinishLog?.(
+      `END tick=${this.tick} t=${this.time.toFixed(3)} finishOrder=${this.finishOrder.map((r) => r.id).join(',')}`,
+    )
   }
 
   ranking(): Racer[] {

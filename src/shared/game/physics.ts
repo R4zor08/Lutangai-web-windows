@@ -188,20 +188,19 @@ export function stepBody(b: Body, geo: Geo, t: number, speed: number, ignoreSpik
   b.landed = b.grounded && !wasGrounded
   if (b.grounded) b.airSwitch = true
 
-  // hazards
-  if (!ignoreSpikes) {
-    for (let i = 0; i < geo.spikes.length; i++) {
-      const s = geo.spikes[i]
-      if (s.period && !spikeCycle(s, t).out) continue
-      const sx = s.x + 3
-      const sw = s.w - 6
-      const sy = s.dir === 'up' ? s.y + 4 : s.y
-      const sh = s.h - 4
-      if (b.x + RUNNER_W - 2 > sx && b.x + 2 < sx + sw && b.y + RUNNER_H - 1 > sy && b.y + 1 < sy + sh) {
-        b.dead = true
-        b.cause = 'spike'
-        return
-      }
+  // hazards — skipped entirely while invulnerable (respawn protect)
+  if (ignoreSpikes) return
+  for (let i = 0; i < geo.spikes.length; i++) {
+    const s = geo.spikes[i]
+    if (s.period && !spikeCycle(s, t).out) continue
+    const sx = s.x + 3
+    const sw = s.w - 6
+    const sy = s.dir === 'up' ? s.y + 4 : s.y
+    const sh = s.h - 4
+    if (b.x + RUNNER_W - 2 > sx && b.x + 2 < sx + sw && b.y + RUNNER_H - 1 > sy && b.y + 1 < sy + sh) {
+      b.dead = true
+      b.cause = 'spike'
+      return
     }
   }
   if (b.y < KILL_TOP || b.y > KILL_BOTTOM) {

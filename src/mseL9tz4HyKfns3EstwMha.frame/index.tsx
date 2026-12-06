@@ -102,11 +102,19 @@ export default function Race(props: Props) {
     }
   }, [online])
 
-  // knocked out: watch the others, check the standings, or leave
+  // knocked out OR finished: watch the others until Final Standings auto-open
   const [watchId, setWatchId] = useState<string | null>(null)
   const [standingsOpen, setStandingsOpen] = useState(false)
   const [outAt, setOutAt] = useState<number | null>(null)
-  const isOut = !!hud?.eliminated && hud.finishedPos === null
+  const rivalsStillRacing =
+    !!hud &&
+    hud.phase === 'racing' &&
+    hud.field.some((r) => !r.isPlayer && !r.eliminated && !r.finished)
+  const isOut =
+    !!hud &&
+    hud.phase === 'racing' &&
+    ((!!hud.eliminated && hud.finishedPos === null) ||
+      (hud.finishedPos !== null && rivalsStillRacing))
   useEffect(() => {
     if (isOut && outAt === null && hud) setOutAt(hud.time)
     if (!isOut && outAt !== null) {
@@ -115,8 +123,8 @@ export default function Race(props: Props) {
       setStandingsOpen(false)
     }
   }, [isOut, outAt, hud])
-  // the spectator controls come up the moment you are out; the big banner fades after its moment
-  const spectating = isOut && hud?.phase === 'racing'
+  // Spectator controls while KO'd/finished and rivals remain; Final Standings auto via onOver.
+  const spectating = isOut
   const bannerDone = spectating && outAt !== null && !!hud && hud.time - outAt > 2.2
   const endRef = useRef<(() => void) | null>(null)
 
@@ -277,7 +285,7 @@ export default function Race(props: Props) {
             standingsOpen={standingsOpen}
             onWatch={setWatchId}
             onStandings={() => setStandingsOpen((v) => !v)}
-            onResults={online ? undefined : () => endRef.current?.()}
+            onResults={undefined}
             onQuit={() => p.onQuit?.()}
           />
         )}

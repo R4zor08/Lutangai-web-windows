@@ -248,16 +248,25 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
       track: config.track ?? 'normal',
     })
     const total = totalChunks(level, LENGTH_SCALE[config.length])
-    for (let i = 0; i < 3; i++) generateNext(level, total)
+    // Prebuild the full finite track so finish-line crossing never stalls on
+    // synchronous chunk generation mid-race.
+    let built = false
+    if (!level.endless) {
+      while (generateNext(level, total)) {}
+      built = true
+    } else {
+      for (let i = 0; i < 3; i++) generateNext(level, total)
+    }
     const race = new Race(level, config)
     race.decoupledVisuals = true
     // the finish line's spot is known now, so progress runs from the first step
-    if (!level.endless) race.plannedFinishX = total * CHUNK_W + 224
+    if (!level.endless) race.plannedFinishX = level.finishX ?? total * CHUNK_W + 224
     preloadCharacters(race.racers.map((r) => r.charId))
     if (level.map.theme.bg) getImage(level.map.theme.bg)
     if (demo) {
       race.racers[0].brain = createBrain('hard', seed ^ 0x5f3759df)
       race.running = true
+      race.grantStartProtect()
     }
 
     const parts: Particle[] = []
@@ -362,6 +371,7 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
         sfx.go()
         started = true
         race.running = true
+        race.grantStartProtect()
         fpsT = 0
         fpsN = 0
         lowFpsStreak = 0
@@ -395,7 +405,13 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
 
     const leadX = () => {
       let lead = 0
-      for (const r of race.racers) if (!r.eliminated && r.body.x > lead) lead = r.body.x
+      for (const r of race.racers) {
+        if (r.eliminated || r.finished) continue
+        if (r.body.x > lead) lead = r.body.x
+      }
+      if (lead <= 0) {
+        for (const r of race.racers) if (!r.eliminated && r.body.x > lead) lead = r.body.x
+      }
       return lead
     }
     // endless: free the track nobody can come back to (behind every runner, respawn point and the camera)
@@ -417,10 +433,9 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
     }
 
     /**
-     * Builds track in the background, a few milliseconds a frame: a race map builds its
-     * whole length during the line-up and countdown, endless keeps six sections ahead.
+     * Builds track in the background, a few milliseconds a frame. Finite maps are
+     * already fully built at start; endless keeps six sections ahead.
      */
-    let built = false
     const buildAhead = (ms: number) => {
       if (built) return
       const want = level.endless ? leadX() + CHUNK_W * 6 : Infinity
@@ -883,6 +898,7 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
             sfx.go()
             started = true
             race.running = true
+            race.grantStartProtect()
             fpsT = 0
             fpsN = 0
             lowFpsStreak = 0
@@ -911,29 +927,30 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
           fpsN = 0
         }
       }
+      // Hitstop is visual-only — never skip the simulation or remaining racers freeze.
       if (hitstop > 0) {
         hitstop -= dt
-        draw()
-        return
       }
-      const slow = !online && photo.until > wall
+      // Photo finish is visual-only (letterbox). Never throttle the simulation —
+      // 0.28x slow-mo froze remaining racers when someone else crossed first.
+      const photoFx = !online && photo.until > wall
       if (started && !race.over) {
-        // photo finish: you and a rival are fighting for the win right at the line
         const me = race.player
+        if (photoFx && race.finishOrder.length > 0 && !race.finishOrder[0].isPlayer) {
+          photo = { until: 0, done: photo.done }
+        }
         if (!demo && !photo.done && level.finishX !== null && !me.finished && !me.eliminated && race.finishOrder.length === 0) {
           const toLine = level.finishX - me.body.x
           const sp = speedAt(level, me.body.x)
           if (toLine > 0 && toLine < sp * 0.3) {
-            const rival = race.racers.some((r) => r !== me && !r.eliminated && !r.body.dead && Math.abs(r.body.x - me.body.x) < sp * 0.35)
+            const rival = race.racers.some((r) => r !== me && !r.eliminated && !r.finished && !r.body.dead && Math.abs(r.body.x - me.body.x) < sp * 0.35)
             if (rival) {
-              photo = { until: wall + 1.3, done: true }
+              photo = { until: wall + 0.85, done: true }
               sfx.photo()
             }
           }
         }
-        // the photo-finish slow motion is a local effect: online the simulation never slows,
-        // so every device keeps the same race clock and the same finish times
-        acc += dt * (slow ? 0.28 : 1)
+        acc += dt
         // online: step until the race clock matches the shared clock, catching up after a stall
         const behind = synced ? synced.raceTime - race.time : 0
         if (synced) acc = Math.max(0, behind)
@@ -952,8 +969,8 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
         }
         if (!synced && steps === cap) acc = 0
       }
-      // Decoupled visual timing: sprite walk/flip cycles always advance smoothly on render wall-clock dt
-      race.tickVisuals(dt * (slow ? 0.28 : 1))
+      // Decoupled visual timing: sprite walk/flip cycles always advance on wall-clock dt
+      race.tickVisuals(dt)
       if (online && !online.isHost) race.interpolateRemotes(now)
       // spread generation over frames: a hard section is proved across several of them
       buildAhead(4)
@@ -1029,16 +1046,39 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
 
       // camera: a fixed look-ahead on the followed racer
       let subject = p
-      // out of it: watch the runner you picked, or whoever leads
-      if (demo || p.eliminated) {
-        const picked = !demo && watchRef.current ? race.racers.find((r) => r.id === watchRef.current && !r.eliminated) : undefined
+      const localDoneSpectating =
+        !demo &&
+        !level.endless &&
+        (p.eliminated || p.finished) &&
+        !race.over &&
+        race.racers.some((r) => !r.isPlayer && !r.eliminated && !r.finished)
+      // KO'd or finished: watch remaining racers until the race ends.
+      if (demo || p.eliminated || localDoneSpectating) {
+        const watchable = (r: (typeof race.racers)[number]) =>
+          !r.isPlayer && !r.eliminated && !r.finished && !r.body.dead
+        let picked =
+          !demo && watchRef.current
+            ? race.racers.find((r) => r.id === watchRef.current && watchable(r))
+            : undefined
+        if (!picked && !demo && (p.eliminated || p.finished)) {
+          let lead: (typeof race.racers)[number] | undefined
+          for (const r of race.racers) {
+            if (!watchable(r)) continue
+            if (!lead || r.body.x > lead.body.x) lead = r
+          }
+          picked = lead
+          if (lead && !watchRef.current) watchRef.current = lead.id
+        }
         if (picked) subject = picked
         else {
           // follow the leader, but only switch when someone is clearly ahead, so two runners
           // trading the lead do not swing the camera back and forth
-          const held = race.racers.find((r) => r.id === followId && !r.eliminated && !r.body.dead)
+          const held = race.racers.find((r) => r.id === followId && !r.eliminated && !r.finished && !r.body.dead)
           let best = held ?? subject
-          for (const r of race.racers) if (!r.eliminated && !r.body.dead && r.body.x > best.body.x + (r === held || !held ? 0 : 48)) best = r
+          for (const r of race.racers) {
+            if (r.eliminated || r.finished || r.body.dead) continue
+            if (r.body.x > best.body.x + (r === held || !held ? 0 : 48)) best = r
+          }
           subject = best
         }
       }
@@ -1056,7 +1096,8 @@ export function RaceView({ config, seed, demo = false, paused = false, menuOpen 
       camX += (Math.max(START_X - 170, sxTarget) - camX) * k
 
       if (race.over && overAt === null) overAt = wall
-      if (overAt !== null && !reported && wall - overAt > (demo ? 0.3 : 1.1)) {
+      // Auto Final Standings — no button press; fire almost immediately after race.over.
+      if (overAt !== null && !reported && wall - overAt > (demo ? 0.05 : 0.12)) {
         reported = true
         overRef.current?.({
           standings: race.standings(config.mode === 'tournament' ? TOURNAMENT_POINTS : undefined),
